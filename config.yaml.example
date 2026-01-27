@@ -1,0 +1,24 @@
+# MXroute Manager Configuration
+# Copy this file to config.yaml and customize
+
+mxroute:
+  # Your MXroute server name (from your welcome email)
+  # This is the prefix before .mxrouting.net
+  # e.g., if your server is echo.mxrouting.net, use "echo"
+  server: "echo"
+
+# Default settings for new email accounts
+defaults:
+  email_quota: 1024  # MB, 0 for unlimited
+
+# Domains to manage
+# You can also add domains via CLI without listing them here
+domains:
+  - name: example.com
+    # Optional: specify Cloudflare zone_id if auto-detection fails
+    # zone_id: "abc123..."
+    emails:
+      - user: info
+        quota: 1024
+      - user: support
+        quota: 2048
