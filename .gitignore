@@ -35,6 +35,7 @@ env/
 *.swp
 *.swo
 *~
+.rooignore
 
 # OS
 .DS_Store
