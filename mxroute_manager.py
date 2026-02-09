@@ -196,6 +196,8 @@ def email_list(domain_name):
 def email_add(domain_name, username, password, quota, bw):
     """Create an email account."""
     try:
+        if not bw and password is None and os.environ.get("USE_BW", "").lower() in ("true", "1", "yes"):
+            bw = True
         if bw:
             bw_client = BitwardenClient()
             password = bw_client.generate_password()
@@ -258,6 +260,8 @@ def email_remove(domain_name, username):
 def email_passwd(domain_name, username, password, bw):
     """Change password for an email account."""
     try:
+        if not bw and password is None and os.environ.get("USE_BW", "").lower() in ("true", "1", "yes"):
+            bw = True
         if bw:
             bw_client = BitwardenClient()
             password = bw_client.generate_password()
