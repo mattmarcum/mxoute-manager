@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """MXroute Manager - CLI tool for managing MXroute email and Cloudflare DNS.
 
-This tool integrates MXroute (DirectAdmin) with Cloudflare to automate:
+This tool integrates MXroute with Cloudflare to automate:
 - Adding domains to MXroute
 - Creating email accounts
 - Setting up DNS records (MX, SPF, DKIM, DMARC)
 - Verifying DNS configuration
 """
 
-import os
 import sys
 from pathlib import Path
 
@@ -16,8 +15,8 @@ import click
 import yaml
 from dotenv import load_dotenv
 
-from lib import CloudflareDNS, DirectAdminAPI
-from lib.directadmin_api import DirectAdminAPIError
+from lib import CloudflareDNS, MXrouteAPI
+from lib.mxroute_api import MXrouteAPIError
 
 # Load environment variables from .env file
 load_dotenv()
@@ -70,15 +69,15 @@ def domain():
 def domain_list():
     """List all domains in MXroute."""
     try:
-        da = DirectAdminAPI()
-        domains = da.list_domains()
+        api = MXrouteAPI()
+        domains = api.list_domains()
         if domains:
             click.echo("Domains:")
             for d in domains:
                 click.echo(f"  - {d}")
         else:
             click.echo("No domains found.")
-    except DirectAdminAPIError as e:
+    except MXrouteAPIError as e:
         click.echo(f"Error: {e.message}", err=True)
         sys.exit(1)
 
@@ -93,24 +92,15 @@ def domain_add(ctx, domain_name, setup_dns):
     server = get_server_name(config)
 
     try:
-        # Add domain to DirectAdmin
-        da = DirectAdminAPI()
+        # Add domain to MXroute
+        api = MXrouteAPI()
         click.echo(f"Adding domain {domain_name} to MXroute...")
-        result = da.add_domain(domain_name)
-
-        if result.get("error") == "1":
-            click.echo(f"Error: {result.get('text', 'Unknown error')}", err=True)
-            sys.exit(1)
-
+        api.add_domain(domain_name)
         click.echo(f"Domain {domain_name} added to MXroute.")
 
-        # Enable DKIM
-        click.echo("Enabling DKIM...")
-        da.enable_dkim(domain_name)
-
         if setup_dns:
-            # Get DKIM key
-            dkim_key = da.get_dkim_key(domain_name)
+            # Get DKIM key from MXroute DNS info
+            dkim_key = api.get_dkim_key(domain_name)
 
             # Set up Cloudflare DNS
             click.echo("Setting up Cloudflare DNS records...")
@@ -129,8 +119,8 @@ def domain_add(ctx, domain_name, setup_dns):
                     "\nNote: DKIM was skipped. Run 'mxroute dns setup-dkim' to add it later."
                 )
 
-    except DirectAdminAPIError as e:
-        click.echo(f"DirectAdmin Error: {e.message}", err=True)
+    except MXrouteAPIError as e:
+        click.echo(f"MXroute Error: {e.message}", err=True)
         sys.exit(1)
     except ValueError as e:
         click.echo(f"Error: {e}", err=True)
@@ -143,11 +133,11 @@ def domain_add(ctx, domain_name, setup_dns):
 def domain_remove(domain_name):
     """Remove a domain from MXroute."""
     try:
-        da = DirectAdminAPI()
+        api = MXrouteAPI()
         click.echo(f"Removing domain {domain_name}...")
-        da.delete_domain(domain_name)
+        api.delete_domain(domain_name)
         click.echo(f"Domain {domain_name} removed.")
-    except DirectAdminAPIError as e:
+    except MXrouteAPIError as e:
         click.echo(f"Error: {e.message}", err=True)
         sys.exit(1)
 
@@ -168,15 +158,15 @@ def email():
 def email_list(domain_name):
     """List email accounts for a domain."""
     try:
-        da = DirectAdminAPI()
-        accounts = da.list_email_accounts(domain_name)
+        api = MXrouteAPI()
+        accounts = api.list_email_accounts(domain_name)
         if accounts:
             click.echo(f"Email accounts for {domain_name}:")
             for acc in accounts:
                 click.echo(f"  - {acc}@{domain_name}")
         else:
             click.echo(f"No email accounts found for {domain_name}.")
-    except DirectAdminAPIError as e:
+    except MXrouteAPIError as e:
         click.echo(f"Error: {e.message}", err=True)
         sys.exit(1)
 
@@ -189,18 +179,13 @@ def email_list(domain_name):
 def email_add(domain_name, username, password, quota):
     """Create an email account."""
     try:
-        da = DirectAdminAPI()
+        api = MXrouteAPI()
         click.echo(f"Creating email account {username}@{domain_name}...")
-        result = da.create_email_account(domain_name, username, password, quota)
-
-        if result.get("error") == "1":
-            click.echo(f"Error: {result.get('text', 'Unknown error')}", err=True)
-            sys.exit(1)
-
+        api.create_email_account(domain_name, username, password, quota)
         click.echo(f"Email account {username}@{domain_name} created.")
         if quota > 0:
             click.echo(f"Quota: {quota} MB")
-    except DirectAdminAPIError as e:
+    except MXrouteAPIError as e:
         click.echo(f"Error: {e.message}", err=True)
         sys.exit(1)
 
@@ -212,11 +197,11 @@ def email_add(domain_name, username, password, quota):
 def email_remove(domain_name, username):
     """Remove an email account."""
     try:
-        da = DirectAdminAPI()
+        api = MXrouteAPI()
         click.echo(f"Removing email account {username}@{domain_name}...")
-        da.delete_email_account(domain_name, username)
+        api.delete_email_account(domain_name, username)
         click.echo(f"Email account {username}@{domain_name} removed.")
-    except DirectAdminAPIError as e:
+    except MXrouteAPIError as e:
         click.echo(f"Error: {e.message}", err=True)
         sys.exit(1)
 
@@ -228,10 +213,10 @@ def email_remove(domain_name, username):
 def email_passwd(domain_name, username, password):
     """Change password for an email account."""
     try:
-        da = DirectAdminAPI()
-        da.change_email_password(domain_name, username, password)
+        api = MXrouteAPI()
+        api.change_email_password(domain_name, username, password)
         click.echo(f"Password changed for {username}@{domain_name}.")
-    except DirectAdminAPIError as e:
+    except MXrouteAPIError as e:
         click.echo(f"Error: {e.message}", err=True)
         sys.exit(1)
 
@@ -243,11 +228,11 @@ def email_passwd(domain_name, username, password):
 def email_quota(domain_name, username, quota):
     """Set quota for an email account (in MB, 0 for unlimited)."""
     try:
-        da = DirectAdminAPI()
-        da.set_email_quota(domain_name, username, quota)
+        api = MXrouteAPI()
+        api.set_email_quota(domain_name, username, quota)
         quota_str = f"{quota} MB" if quota > 0 else "unlimited"
         click.echo(f"Quota set to {quota_str} for {username}@{domain_name}.")
-    except DirectAdminAPIError as e:
+    except MXrouteAPIError as e:
         click.echo(f"Error: {e.message}", err=True)
         sys.exit(1)
 
@@ -272,9 +257,9 @@ def dns_setup(ctx, domain_name):
     server = get_server_name(config)
 
     try:
-        # Try to get DKIM key from DirectAdmin
-        da = DirectAdminAPI()
-        dkim_key = da.get_dkim_key(domain_name)
+        # Try to get DKIM key from MXroute
+        api = MXrouteAPI()
+        dkim_key = api.get_dkim_key(domain_name)
 
         # Set up Cloudflare DNS
         cf = CloudflareDNS()
@@ -334,11 +319,11 @@ def dns_verify(ctx, domain_name):
 @dns.command("get-dkim")
 @click.argument("domain_name")
 def dns_get_dkim(domain_name):
-    """Get DKIM key from DirectAdmin for a domain."""
+    """Get DKIM key from MXroute for a domain."""
     try:
-        da = DirectAdminAPI()
+        api = MXrouteAPI()
         click.echo(f"Fetching DKIM key for {domain_name}...")
-        dkim_key = da.get_dkim_key(domain_name)
+        dkim_key = api.get_dkim_key(domain_name)
 
         if dkim_key:
             click.echo(f"\nDKIM Key for {domain_name}:")
@@ -347,31 +332,8 @@ def dns_get_dkim(domain_name):
             click.echo(f"  Value: {dkim_key}")
         else:
             click.echo(f"No DKIM key found for {domain_name}.")
-            click.echo("Try enabling DKIM first with: mxroute dns enable-dkim <domain>")
 
-    except DirectAdminAPIError as e:
-        click.echo(f"Error: {e.message}", err=True)
-        sys.exit(1)
-
-
-@dns.command("enable-dkim")
-@click.argument("domain_name")
-def dns_enable_dkim(domain_name):
-    """Enable DKIM for a domain in DirectAdmin."""
-    try:
-        da = DirectAdminAPI()
-        click.echo(f"Enabling DKIM for {domain_name}...")
-        da.enable_dkim(domain_name)
-        click.echo("DKIM enabled.")
-
-        # Get and display the key
-        dkim_key = da.get_dkim_key(domain_name)
-        if dkim_key:
-            click.echo(f"\nDKIM Key:")
-            click.echo(f"  Record: x._domainkey.{domain_name}")
-            click.echo(f"  Value: {dkim_key}")
-
-    except DirectAdminAPIError as e:
+    except MXrouteAPIError as e:
         click.echo(f"Error: {e.message}", err=True)
         sys.exit(1)
 
@@ -379,20 +341,15 @@ def dns_enable_dkim(domain_name):
 @dns.command("setup-dkim")
 @click.argument("domain_name")
 def dns_setup_dkim(domain_name):
-    """Fetch DKIM from DirectAdmin and add to Cloudflare."""
+    """Fetch DKIM from MXroute and add to Cloudflare."""
     try:
-        # Get DKIM key from DirectAdmin
-        da = DirectAdminAPI()
+        # Get DKIM key from MXroute
+        api = MXrouteAPI()
         click.echo(f"Fetching DKIM key for {domain_name}...")
-        dkim_key = da.get_dkim_key(domain_name)
+        dkim_key = api.get_dkim_key(domain_name)
 
         if not dkim_key:
-            click.echo("No DKIM key found. Enabling DKIM...")
-            da.enable_dkim(domain_name)
-            dkim_key = da.get_dkim_key(domain_name)
-
-        if not dkim_key:
-            click.echo("Could not retrieve DKIM key.", err=True)
+            click.echo("Could not retrieve DKIM key from MXroute.", err=True)
             sys.exit(1)
 
         # Add to Cloudflare
@@ -410,7 +367,7 @@ def dns_setup_dkim(domain_name):
         )
         click.echo(f"DKIM record {action}: x._domainkey.{domain_name}")
 
-    except (DirectAdminAPIError, ValueError) as e:
+    except (MXrouteAPIError, ValueError) as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
 
@@ -422,20 +379,20 @@ def dns_setup_dkim(domain_name):
 
 @cli.command("test")
 def test_connection():
-    """Test connections to DirectAdmin and Cloudflare."""
+    """Test connections to MXroute and Cloudflare."""
     click.echo("Testing connections...\n")
 
-    # Test DirectAdmin
-    click.echo("DirectAdmin:")
+    # Test MXroute
+    click.echo("MXroute:")
     try:
-        da = DirectAdminAPI()
-        if da.test_connection():
+        api = MXrouteAPI()
+        if api.test_connection():
             click.echo("  [OK] Connected successfully")
-            domains = da.list_domains()
+            domains = api.list_domains()
             click.echo(f"  [OK] Found {len(domains)} domain(s)")
         else:
             click.echo("  [FAIL] Connection failed")
-    except (DirectAdminAPIError, ValueError) as e:
+    except (MXrouteAPIError, ValueError) as e:
         click.echo(f"  [FAIL] {e}")
 
     # Test Cloudflare
