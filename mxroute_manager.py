@@ -326,6 +326,21 @@ def dns():
     pass
 
 
+@dns.command("info")
+@click.argument("domain_name")
+def dns_info(domain_name):
+    """Show raw DNS configuration from MXroute API."""
+    import json as json_mod
+
+    try:
+        api = MXrouteAPI()
+        info = api.get_dns_info(domain_name)
+        click.echo(json_mod.dumps(info, indent=2))
+    except MXrouteAPIError as e:
+        click.echo(f"Error: {e.message}", err=True)
+        sys.exit(1)
+
+
 @dns.command("setup")
 @click.argument("domain_name")
 def dns_setup(domain_name):

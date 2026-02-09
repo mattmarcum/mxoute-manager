@@ -229,6 +229,8 @@ class CloudflareDNS:
         auto-appends the zone domain on creation, causing mismatches if
         the MXroute API returns unqualified names like 'x._domainkey'.
         """
+        if name in ("@", ""):
+            return domain
         if not name.endswith(f".{domain}") and name != domain:
             return f"{name}.{domain}"
         return name
