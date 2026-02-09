@@ -221,15 +221,28 @@ class CloudflareDNS:
         )
         return created, "created"
 
-    def setup_mxroute_dns(
-        self, domain: str, server_name: str, dkim_key: Optional[str] = None
-    ) -> dict:
+    @staticmethod
+    def _qualify_name(name: str, domain: str) -> str:
+        """Ensure a record name is fully qualified with the domain.
+
+        Cloudflare's API requires fully qualified names for lookups but
+        auto-appends the zone domain on creation, causing mismatches if
+        the MXroute API returns unqualified names like 'x._domainkey'.
+        """
+        if not name.endswith(f".{domain}") and name != domain:
+            return f"{name}.{domain}"
+        return name
+
+    def setup_mxroute_dns(self, domain: str, dns_info: dict) -> dict:
         """Set up all required DNS records for MXroute.
+
+        Uses DNS info retrieved from the MXroute API to create the correct
+        records in Cloudflare.
 
         Args:
             domain: Domain name
-            server_name: MXroute server name (e.g., 'echo')
-            dkim_key: DKIM public key (optional, can be added later)
+            dns_info: DNS configuration from MXrouteAPI.get_dns_info(),
+                      containing mx_records, spf, dkim, and verification fields.
 
         Returns:
             Dict with results for each record type
@@ -239,38 +252,38 @@ class CloudflareDNS:
             raise ValueError(f"Domain {domain} not found in Cloudflare account")
 
         results = {}
+        data = dns_info.get("data", dns_info)
 
         # MX Records
-        mx_primary = f"{server_name}.mxrouting.net"
-        mx_secondary = f"{server_name}-relay.mxrouting.net"
+        mx_records = data.get("mx_records", [])
+        for i, mx in enumerate(mx_records):
+            hostname = mx.get("hostname", "")
+            priority = mx.get("priority", 10)
+            label = f"mx_{i}" if i > 0 else "mx_primary"
+            if i == 1:
+                label = "mx_secondary"
 
-        record, action = self.ensure_record(
-            zone_id=zone_id,
-            record_type="MX",
-            name=domain,
-            content=mx_primary,
-            priority=10,
-        )
-        results["mx_primary"] = {"record": mx_primary, "action": action}
-
-        record, action = self.ensure_record(
-            zone_id=zone_id,
-            record_type="MX",
-            name=domain,
-            content=mx_secondary,
-            priority=20,
-        )
-        results["mx_secondary"] = {"record": mx_secondary, "action": action}
+            record, action = self.ensure_record(
+                zone_id=zone_id,
+                record_type="MX",
+                name=domain,
+                content=hostname,
+                priority=priority,
+            )
+            results[label] = {"record": hostname, "action": action}
 
         # SPF Record
-        spf_value = "v=spf1 include:mxroute.com -all"
-        record, action = self.ensure_record(
-            zone_id=zone_id,
-            record_type="TXT",
-            name=domain,
-            content=spf_value,
-        )
-        results["spf"] = {"record": spf_value, "action": action}
+        spf = data.get("spf")
+        if spf:
+            spf_value = spf.get("value", "")
+            spf_name = self._qualify_name(spf.get("name", domain), domain)
+            record, action = self.ensure_record(
+                zone_id=zone_id,
+                record_type="TXT",
+                name=spf_name,
+                content=spf_value,
+            )
+            results["spf"] = {"record": spf_value, "action": action}
 
         # DMARC Record
         dmarc_value = "v=DMARC1; p=none"
@@ -282,30 +295,51 @@ class CloudflareDNS:
         )
         results["dmarc"] = {"record": dmarc_value, "action": action}
 
-        # DKIM Record (if provided)
-        if dkim_key:
+        # DKIM Record
+        dkim = data.get("dkim")
+        if dkim and dkim.get("value"):
+            dkim_name = self._qualify_name(
+                dkim.get("name", f"x._domainkey.{domain}"), domain
+            )
+            dkim_value = dkim.get("value")
             record, action = self.ensure_record(
                 zone_id=zone_id,
                 record_type="TXT",
-                name=f"x._domainkey.{domain}",
-                content=dkim_key,
+                name=dkim_name,
+                content=dkim_value,
             )
-            results["dkim"] = {"record": "x._domainkey", "action": action}
+            results["dkim"] = {"record": dkim_name, "action": action}
         else:
             results["dkim"] = {
                 "record": None,
                 "action": "skipped",
-                "note": "Retrieve DKIM key from DirectAdmin and run again",
+                "note": "DKIM not yet available from MXroute",
             }
+
+        # Verification Record
+        verification = data.get("verification")
+        if verification and verification.get("value"):
+            ver_name = self._qualify_name(verification.get("name", domain), domain)
+            ver_value = verification.get("value")
+            record, action = self.ensure_record(
+                zone_id=zone_id,
+                record_type="TXT",
+                name=ver_name,
+                content=ver_value,
+            )
+            results["verification"] = {"record": ver_name, "action": action}
 
         return results
 
-    def verify_mxroute_dns(self, domain: str, server_name: str) -> dict:
+    def verify_mxroute_dns(self, domain: str, dns_info: dict) -> dict:
         """Verify DNS records are correctly configured for MXroute.
+
+        Uses DNS info from the MXroute API to check that Cloudflare has
+        the correct records.
 
         Args:
             domain: Domain name
-            server_name: MXroute server name
+            dns_info: DNS configuration from MXrouteAPI.get_dns_info()
 
         Returns:
             Dict with verification status for each record type
@@ -315,32 +349,39 @@ class CloudflareDNS:
             return {"error": f"Domain {domain} not found in Cloudflare account"}
 
         results = {}
+        data = dns_info.get("data", dns_info)
 
         # Check MX Records
-        mx_records = self.list_dns_records(zone_id, record_type="MX", name=domain)
-        mx_contents = {r.content: r.priority for r in mx_records}
+        mx_records_expected = data.get("mx_records", [])
+        mx_records_actual = self.list_dns_records(zone_id, record_type="MX", name=domain)
+        mx_contents = {r.content: r.priority for r in mx_records_actual}
 
-        expected_primary = f"{server_name}.mxrouting.net"
-        expected_secondary = f"{server_name}-relay.mxrouting.net"
+        for i, mx in enumerate(mx_records_expected):
+            hostname = mx.get("hostname", "")
+            priority = mx.get("priority", 10)
+            label = f"mx_{i}" if i > 0 else "mx_primary"
+            if i == 1:
+                label = "mx_secondary"
 
-        results["mx_primary"] = {
-            "expected": f"{expected_primary} (priority 10)",
-            "found": expected_primary in mx_contents,
-            "correct_priority": mx_contents.get(expected_primary) == 10,
-        }
-        results["mx_secondary"] = {
-            "expected": f"{expected_secondary} (priority 20)",
-            "found": expected_secondary in mx_contents,
-            "correct_priority": mx_contents.get(expected_secondary) == 20,
-        }
+            results[label] = {
+                "expected": f"{hostname} (priority {priority})",
+                "found": hostname in mx_contents,
+                "correct_priority": mx_contents.get(hostname) == priority,
+            }
 
         # Check SPF
-        txt_records = self.list_dns_records(zone_id, record_type="TXT", name=domain)
-        spf_found = any("v=spf1" in r.content and "mxroute.com" in r.content for r in txt_records)
-        results["spf"] = {
-            "expected": "v=spf1 include:mxroute.com -all",
-            "found": spf_found,
-        }
+        spf = data.get("spf")
+        if spf:
+            spf_value = spf.get("value", "")
+            txt_records = self.list_dns_records(zone_id, record_type="TXT", name=domain)
+            spf_found = any(
+                "v=spf1" in r.content and "mxroute.com" in r.content
+                for r in txt_records
+            )
+            results["spf"] = {
+                "expected": spf_value,
+                "found": spf_found,
+            }
 
         # Check DMARC
         dmarc_records = self.list_dns_records(
@@ -353,14 +394,19 @@ class CloudflareDNS:
         }
 
         # Check DKIM
-        dkim_records = self.list_dns_records(
-            zone_id, record_type="TXT", name=f"x._domainkey.{domain}"
-        )
-        dkim_found = len(dkim_records) > 0
-        results["dkim"] = {
-            "expected": "DKIM key at x._domainkey",
-            "found": dkim_found,
-        }
+        dkim = data.get("dkim")
+        if dkim:
+            dkim_name = self._qualify_name(
+                dkim.get("name", f"x._domainkey.{domain}"), domain
+            )
+            dkim_records = self.list_dns_records(
+                zone_id, record_type="TXT", name=dkim_name
+            )
+            dkim_found = len(dkim_records) > 0
+            results["dkim"] = {
+                "expected": f"DKIM key at {dkim_name}",
+                "found": dkim_found,
+            }
 
         # Overall status
         all_found = all(

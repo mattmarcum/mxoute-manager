@@ -12,7 +12,6 @@ import sys
 from pathlib import Path
 
 import click
-import yaml
 from dotenv import load_dotenv
 
 from lib import CloudflareDNS, MXrouteAPI
@@ -22,36 +21,10 @@ from lib.mxroute_api import MXrouteAPIError
 load_dotenv()
 
 
-def load_config(config_path: str = "config.yaml") -> dict:
-    """Load configuration from YAML file."""
-    path = Path(config_path)
-    if not path.exists():
-        return {}
-    with open(path) as f:
-        return yaml.safe_load(f) or {}
-
-
-def get_server_name(config: dict) -> str:
-    """Get MXroute server name from config or prompt."""
-    server = config.get("mxroute", {}).get("server")
-    if not server:
-        server = click.prompt("MXroute server name (e.g., 'echo')")
-    return server
-
-
 @click.group()
-@click.option(
-    "--config",
-    "-c",
-    default="config.yaml",
-    help="Path to config file",
-    type=click.Path(),
-)
-@click.pass_context
-def cli(ctx, config):
+def cli():
     """MXroute Manager - Manage email accounts and DNS records."""
-    ctx.ensure_object(dict)
-    ctx.obj["config"] = load_config(config)
+    pass
 
 
 # =============================================================================
@@ -85,12 +58,8 @@ def domain_list():
 @domain.command("add")
 @click.argument("domain_name")
 @click.option("--setup-dns/--no-setup-dns", default=True, help="Set up Cloudflare DNS")
-@click.pass_context
-def domain_add(ctx, domain_name, setup_dns):
+def domain_add(domain_name, setup_dns):
     """Add a domain to MXroute and optionally set up DNS."""
-    config = ctx.obj["config"]
-    server = get_server_name(config)
-
     try:
         # Add domain to MXroute
         api = MXrouteAPI()
@@ -99,13 +68,14 @@ def domain_add(ctx, domain_name, setup_dns):
         click.echo(f"Domain {domain_name} added to MXroute.")
 
         if setup_dns:
-            # Get DKIM key from MXroute DNS info
-            dkim_key = api.get_dkim_key(domain_name)
+            # Get required DNS records from MXroute
+            click.echo("Fetching DNS configuration from MXroute...")
+            dns_info = api.get_dns_info(domain_name)
 
             # Set up Cloudflare DNS
             click.echo("Setting up Cloudflare DNS records...")
             cf = CloudflareDNS()
-            results = cf.setup_mxroute_dns(domain_name, server, dkim_key)
+            results = cf.setup_mxroute_dns(domain_name, dns_info)
 
             click.echo("\nDNS Record Results:")
             for record_type, info in results.items():
@@ -116,7 +86,7 @@ def domain_add(ctx, domain_name, setup_dns):
 
             if results.get("dkim", {}).get("action") == "skipped":
                 click.echo(
-                    "\nNote: DKIM was skipped. Run 'mxroute dns setup-dkim' to add it later."
+                    "\nNote: DKIM was skipped. Run 'dns setup-dkim' to add it later."
                 )
 
     except MXrouteAPIError as e:
@@ -250,21 +220,18 @@ def dns():
 
 @dns.command("setup")
 @click.argument("domain_name")
-@click.pass_context
-def dns_setup(ctx, domain_name):
+def dns_setup(domain_name):
     """Set up all required DNS records for a domain."""
-    config = ctx.obj["config"]
-    server = get_server_name(config)
-
     try:
-        # Try to get DKIM key from MXroute
+        # Get required DNS records from MXroute
         api = MXrouteAPI()
-        dkim_key = api.get_dkim_key(domain_name)
+        click.echo(f"Fetching DNS configuration from MXroute...")
+        dns_info = api.get_dns_info(domain_name)
 
         # Set up Cloudflare DNS
         cf = CloudflareDNS()
         click.echo(f"Setting up DNS records for {domain_name}...")
-        results = cf.setup_mxroute_dns(domain_name, server, dkim_key)
+        results = cf.setup_mxroute_dns(domain_name, dns_info)
 
         click.echo("\nDNS Record Results:")
         for record_type, info in results.items():
@@ -273,23 +240,24 @@ def dns_setup(ctx, domain_name):
             symbol = {"created": "+", "updated": "~", "unchanged": "=", "skipped": "!"}
             click.echo(f"  [{symbol.get(action, '?')}] {record_type}: {record} ({action})")
 
-    except ValueError as e:
+    except (MXrouteAPIError, ValueError) as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
 
 
 @dns.command("verify")
 @click.argument("domain_name")
-@click.pass_context
-def dns_verify(ctx, domain_name):
+def dns_verify(domain_name):
     """Verify DNS records are correctly configured."""
-    config = ctx.obj["config"]
-    server = get_server_name(config)
-
     try:
+        # Get expected DNS records from MXroute
+        api = MXrouteAPI()
+        click.echo(f"Fetching DNS configuration from MXroute...")
+        dns_info = api.get_dns_info(domain_name)
+
         cf = CloudflareDNS()
         click.echo(f"Verifying DNS records for {domain_name}...")
-        results = cf.verify_mxroute_dns(domain_name, server)
+        results = cf.verify_mxroute_dns(domain_name, dns_info)
 
         if "error" in results:
             click.echo(f"Error: {results['error']}", err=True)
@@ -308,10 +276,10 @@ def dns_verify(ctx, domain_name):
         click.echo(f"\nOverall Status: {status}")
 
         if status != "OK":
-            click.echo("\nRun 'mxroute dns setup <domain>' to fix missing records.")
+            click.echo("\nRun 'dns setup <domain>' to fix missing records.")
             sys.exit(1)
 
-    except ValueError as e:
+    except (MXrouteAPIError, ValueError) as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
 
@@ -410,7 +378,6 @@ def test_connection():
 @cli.command("init")
 def init_config():
     """Initialize configuration files."""
-    # Create .env if it doesn't exist
     env_file = Path(".env")
     if not env_file.exists():
         example = Path(".env.example")
@@ -422,19 +389,6 @@ def init_config():
             click.echo(".env.example not found", err=True)
     else:
         click.echo(".env already exists")
-
-    # Create config.yaml if it doesn't exist
-    config_file = Path("config.yaml")
-    if not config_file.exists():
-        example = Path("config.yaml.example")
-        if example.exists():
-            config_file.write_text(example.read_text())
-            click.echo("Created config.yaml from config.yaml.example")
-            click.echo("Please edit config.yaml with your settings.")
-        else:
-            click.echo("config.yaml.example not found", err=True)
-    else:
-        click.echo("config.yaml already exists")
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ source venv/bin/activate
 pip install -r requirements.txt
 
 # Run the CLI
-python mxroute_manager.py [--config config.yaml] <command>
+python mxroute_manager.py <command>
 
 # Test API connections (MXroute + Cloudflare)
 python mxroute_manager.py test
@@ -29,20 +29,20 @@ There is no test suite, linter, or build system configured.
 
 The app has three modules with clear separation:
 
-- **`mxroute_manager.py`** — Main CLI entry point using Click. Defines all command groups (`domain`, `email`, `dns`) and orchestration logic. Loads config from `.env` (credentials) and `config.yaml` (server name, defaults, predefined domains).
+- **`mxroute_manager.py`** — Main CLI entry point using Click. Defines all command groups (`domain`, `email`, `dns`) and orchestration logic. All configuration comes from `.env` environment variables.
 
 - **`lib/mxroute_api.py`** — `MXrouteAPI` class wrapping the MXroute REST API (`https://api.mxroute.com`). Authenticates via `X-Server`, `X-Username`, and `X-API-Key` headers. Handles domain CRUD, email account CRUD, and DNS/DKIM info retrieval. Rate limited: 100 reads/min, 20 writes/min.
 
-- **`lib/cloudflare_dns.py`** — `CloudflareDNS` class wrapping the official Cloudflare Python SDK (v3+). Manages DNS records with idempotent `ensure_record()` operations (create/update/unchanged). Contains MXroute-specific logic for setting up MX, SPF, DMARC, and DKIM records and verifying them.
+- **`lib/cloudflare_dns.py`** — `CloudflareDNS` class wrapping the official Cloudflare Python SDK (v3+). Manages DNS records with idempotent `ensure_record()` operations (create/update/unchanged). `setup_mxroute_dns()` and `verify_mxroute_dns()` accept a `dns_info` dict from the MXroute API to create/verify the correct records.
 
 ## Key Design Patterns
 
+- **DNS info from MXroute API**: The `GET /domains/{domain}/dns` endpoint returns the exact MX hostnames, priorities, SPF value, DKIM record, and verification record. This is passed directly to Cloudflare setup/verify methods — no hardcoded DNS values.
+
 - **Idempotent DNS operations**: `CloudflareDNS.ensure_record()` checks existing records before creating/updating, making commands safe to re-run. Action indicators: `+` created, `~` updated, `=` unchanged, `!` skipped.
 
-- **Domain add workflow**: Adding a domain triggers a chain — add to MXroute → fetch DKIM key from DNS info → setup all Cloudflare DNS records (MX primary/secondary, SPF, DMARC, DKIM).
-
-- **MXroute DNS convention**: MX records use `{server_name}.mxrouting.net` (priority 10) and `{server_name}-relay.mxrouting.net` (priority 20). DKIM uses `x._domainkey.{domain}` as the record name.
+- **Domain add workflow**: Adding a domain triggers a chain — add to MXroute → fetch DNS info from MXroute API → setup all Cloudflare DNS records (MX, SPF, DMARC, DKIM, verification).
 
 ## Configuration
 
-Requires `.env` with `CLOUDFLARE_API_TOKEN`, `MXROUTE_SERVER`, `MXROUTE_USERNAME`, `MXROUTE_API_KEY`. See `.env.example` and `config.yaml.example` for templates. The `init` command scaffolds these files. API keys are created at `panel.mxroute.com/api-keys.php`.
+Requires `.env` with `CLOUDFLARE_API_TOKEN`, `MXROUTE_SERVER`, `MXROUTE_USERNAME`, `MXROUTE_API_KEY`. See `.env.example` for the template. The `init` command scaffolds the `.env` file. API keys are created at `panel.mxroute.com/api-keys.php`.
