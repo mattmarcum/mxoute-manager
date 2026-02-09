@@ -35,6 +35,8 @@ The app has three modules with clear separation:
 
 - **`lib/cloudflare_dns.py`** — `CloudflareDNS` class wrapping the official Cloudflare Python SDK (v3+). Manages DNS records with idempotent `ensure_record()` operations (create/update/unchanged). `setup_mxroute_dns()` and `verify_mxroute_dns()` accept a `dns_info` dict from the MXroute API to create/verify the correct records.
 
+- **`lib/bitwarden.py`** — `BitwardenClient` class wrapping the Bitwarden CLI (`bw`) via subprocess. Handles password generation, vault unlock/lock, and CRUD for login items. Used by `email add --bw` and `email passwd --bw` to auto-generate and store passwords. No pip dependencies — requires `bw` CLI installed and logged in.
+
 ## Key Design Patterns
 
 - **DNS info from MXroute API**: The `GET /domains/{domain}/dns` endpoint returns the exact MX hostnames, priorities, SPF value, DKIM record, and verification record. This is passed directly to Cloudflare setup/verify methods — no hardcoded DNS values.

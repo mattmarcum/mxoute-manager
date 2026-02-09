@@ -15,6 +15,7 @@ import click
 from dotenv import load_dotenv
 
 from lib import CloudflareDNS, MXrouteAPI
+from lib.bitwarden import BitwardenClient, BitwardenError
 from lib.mxroute_api import MXrouteAPIError
 
 # Load environment variables from .env file
@@ -144,17 +145,45 @@ def email_list(domain_name):
 @email.command("add")
 @click.argument("domain_name")
 @click.argument("username")
-@click.option("--password", "-p", prompt=True, hide_input=True, confirmation_prompt=True)
+@click.option("--password", "-p", default=None, hide_input=True)
 @click.option("--quota", "-q", default=0, help="Mailbox quota in MB (0 for unlimited)")
-def email_add(domain_name, username, password, quota):
+@click.option("--bw", is_flag=True, help="Generate password and store in Bitwarden")
+def email_add(domain_name, username, password, quota, bw):
     """Create an email account."""
     try:
+        if bw:
+            bw_client = BitwardenClient()
+            password = bw_client.generate_password()
+            click.echo(f"Generated password via Bitwarden CLI.")
+        elif password is None:
+            password = click.prompt("Password", hide_input=True, confirmation_prompt=True)
+
         api = MXrouteAPI()
         click.echo(f"Creating email account {username}@{domain_name}...")
         api.create_email_account(domain_name, username, password, quota)
         click.echo(f"Email account {username}@{domain_name} created.")
         if quota > 0:
             click.echo(f"Quota: {quota} MB")
+
+        if bw:
+            try:
+                bw_client.unlock()
+                bw_client.create_login_item(
+                    name=f"{username}@{domain_name}",
+                    username=f"{username}@{domain_name}",
+                    password=password,
+                    uri=f"https://mail.{domain_name}",
+                    notes="Created by MXroute Manager",
+                )
+                bw_client.lock()
+                click.echo(f"Password saved to Bitwarden vault.")
+            except BitwardenError as e:
+                click.echo(f"Warning: Failed to save to Bitwarden: {e.message}", err=True)
+                click.echo(f"Password: {password}", err=True)
+
+    except BitwardenError as e:
+        click.echo(f"Bitwarden Error: {e.message}", err=True)
+        sys.exit(1)
     except MXrouteAPIError as e:
         click.echo(f"Error: {e.message}", err=True)
         sys.exit(1)
@@ -179,13 +208,47 @@ def email_remove(domain_name, username):
 @email.command("passwd")
 @click.argument("domain_name")
 @click.argument("username")
-@click.option("--password", "-p", prompt=True, hide_input=True, confirmation_prompt=True)
-def email_passwd(domain_name, username, password):
+@click.option("--password", "-p", default=None, hide_input=True)
+@click.option("--bw", is_flag=True, help="Generate password and update in Bitwarden")
+def email_passwd(domain_name, username, password, bw):
     """Change password for an email account."""
     try:
+        if bw:
+            bw_client = BitwardenClient()
+            password = bw_client.generate_password()
+            click.echo(f"Generated password via Bitwarden CLI.")
+        elif password is None:
+            password = click.prompt("Password", hide_input=True, confirmation_prompt=True)
+
         api = MXrouteAPI()
         api.change_email_password(domain_name, username, password)
         click.echo(f"Password changed for {username}@{domain_name}.")
+
+        if bw:
+            try:
+                bw_client.unlock()
+                item_name = f"{username}@{domain_name}"
+                existing = bw_client.find_item(item_name)
+                if existing:
+                    bw_client.update_item_password(existing["id"], password)
+                    click.echo(f"Password updated in Bitwarden vault.")
+                else:
+                    bw_client.create_login_item(
+                        name=item_name,
+                        username=item_name,
+                        password=password,
+                        uri=f"https://mail.{domain_name}",
+                        notes="Created by MXroute Manager",
+                    )
+                    click.echo(f"Password saved to Bitwarden vault (new entry).")
+                bw_client.lock()
+            except BitwardenError as e:
+                click.echo(f"Warning: Failed to save to Bitwarden: {e.message}", err=True)
+                click.echo(f"Password: {password}", err=True)
+
+    except BitwardenError as e:
+        click.echo(f"Bitwarden Error: {e.message}", err=True)
+        sys.exit(1)
     except MXrouteAPIError as e:
         click.echo(f"Error: {e.message}", err=True)
         sys.exit(1)
