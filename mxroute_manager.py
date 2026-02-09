@@ -8,6 +8,7 @@ This tool integrates MXroute with Cloudflare to automate:
 - Verifying DNS configuration
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -22,10 +23,54 @@ from lib.mxroute_api import MXrouteAPIError
 load_dotenv()
 
 
+def _resolve_bw_credentials():
+    """Pull API credentials from Bitwarden vault when USE_BW is set."""
+    cf_entry = os.environ.get("CLOUDFLARE_BW_ENTRY")
+    mx_entry = os.environ.get("MXROUTE_BW_ENTRY")
+
+    if not cf_entry and not mx_entry:
+        return
+
+    bw = BitwardenClient()
+    bw.unlock()
+
+    try:
+        # Single CLI call to fetch all needed entries
+        names = [n for n in [cf_entry, mx_entry] if n]
+        items = bw.get_items(names)
+
+        if cf_entry:
+            item = items.get(cf_entry)
+            if item and item.get("login", {}).get("password"):
+                os.environ["CLOUDFLARE_API_TOKEN"] = item["login"]["password"]
+            else:
+                raise BitwardenError(f"Bitwarden entry '{cf_entry}' not found or has no password")
+
+        if mx_entry:
+            item = items.get(mx_entry)
+            if not item:
+                raise BitwardenError(f"Bitwarden entry '{mx_entry}' not found")
+            login = item.get("login")
+            if not login:
+                item_type = item.get("type", "unknown")
+                raise BitwardenError(
+                    f"Bitwarden entry '{mx_entry}' has no login data (item type={item_type})"
+                )
+            if login.get("username"):
+                os.environ["MXROUTE_USERNAME"] = login["username"]
+            if login.get("password"):
+                os.environ["MXROUTE_API_KEY"] = login["password"]
+
+        click.echo("Loaded credentials from Bitwarden.")
+    finally:
+        bw.lock()
+
+
 @click.group()
 def cli():
     """MXroute Manager - Manage email accounts and DNS records."""
-    pass
+    if os.environ.get("USE_BW", "").lower() in ("true", "1", "yes"):
+        _resolve_bw_credentials()
 
 
 # =============================================================================

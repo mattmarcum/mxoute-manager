@@ -45,6 +45,8 @@ The app has three modules with clear separation:
 
 - **Domain add workflow**: Adding a domain triggers a chain — add to MXroute → fetch DNS info from MXroute API → setup all Cloudflare DNS records (MX, SPF, DMARC, DKIM, verification).
 
+- **Bitwarden credential resolution**: When `USE_BW=true` in `.env`, the CLI group callback calls `_resolve_bw_credentials()` before any subcommand runs. It unlocks the vault, fetches entries named in `CLOUDFLARE_BW_ENTRY` and `MXROUTE_BW_ENTRY`, injects their `login.password`/`login.username` into `os.environ`, then locks the vault. Existing API client constructors read from `os.environ` unchanged. Help and `init` work without BW since the callback only runs when `USE_BW` is set.
+
 ## Configuration
 
 Requires `.env` with `CLOUDFLARE_API_TOKEN`, `MXROUTE_SERVER`, `MXROUTE_USERNAME`, `MXROUTE_API_KEY`. See `.env.example` for the template. The `init` command scaffolds the `.env` file. API keys are created at `panel.mxroute.com/api-keys.php`.

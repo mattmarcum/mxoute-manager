@@ -91,6 +91,39 @@ class BitwardenClient:
         )
         self._session_key = result
 
+    def get_item(self, name):
+        """Get a vault item by exact name. Returns the item dict or None.
+
+        Tries `bw get item` first (direct lookup). If that fails due to
+        multiple matches, falls back to `bw list items --search` with
+        exact name filtering.
+        """
+        try:
+            output = self._run(["get", "item", name])
+            return json.loads(output)
+        except BitwardenError:
+            # Direct lookup fails when multiple items match the search term.
+            # Fall back to list + exact name filter.
+            return self.find_item(name)
+
+    def get_items(self, names):
+        """Get multiple vault items by exact name in a single CLI call.
+
+        Returns a dict mapping name → item for each found entry.
+        More efficient than calling get_item() multiple times.
+        """
+        try:
+            output = self._run(["list", "items"])
+        except BitwardenError:
+            return {}
+
+        names_set = set(names)
+        result = {}
+        for item in json.loads(output):
+            if item.get("name") in names_set:
+                result[item["name"]] = item
+        return result
+
     def find_item(self, search):
         """Search for a vault item by name. Returns the first exact match or None."""
         try:
