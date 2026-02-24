@@ -10,6 +10,7 @@ This tool integrates MXroute with Cloudflare to automate:
 
 import os
 import sys
+import time
 from pathlib import Path
 
 import click
@@ -21,6 +22,19 @@ from lib.mxroute_api import MXrouteAPIError
 
 # Load environment variables from .env file
 load_dotenv()
+
+
+def _echo_api_error(e: MXrouteAPIError, prefix: str = "MXroute Error"):
+    """Print an API error, with verbose details if -v/VERBOSE=1 is set."""
+    click.echo(f"{prefix}: {e.message}", err=True)
+    verbose = os.environ.get("VERBOSE", "").lower() in ("1", "true", "yes")
+    if verbose and e.response is not None:
+        click.echo(f"  HTTP {e.response.status_code} | code: {e.code}", err=True)
+        click.echo(f"  URL: {e.response.request.method} {e.response.url}", err=True)
+        body = e.response.text[:500]
+        click.echo(f"  Response: {body}", err=True)
+    elif not verbose and e.response is not None:
+        click.echo("  (set VERBOSE=1 for full response details)", err=True)
 
 
 def _resolve_bw_credentials():
@@ -97,7 +111,7 @@ def domain_list():
         else:
             click.echo("No domains found.")
     except MXrouteAPIError as e:
-        click.echo(f"Error: {e.message}", err=True)
+        _echo_api_error(e, prefix="Error")
         sys.exit(1)
 
 
@@ -107,27 +121,70 @@ def domain_list():
 def domain_add(domain_name, setup_dns):
     """Add a domain to MXroute and optionally set up DNS."""
     try:
-        # Add domain to MXroute
         api = MXrouteAPI()
-        click.echo(f"Adding domain {domain_name} to MXroute...")
-        api.add_domain(domain_name)
+        cf = CloudflareDNS()
+
+        # Step 1: Add verification TXT record
+        click.echo("Fetching verification key from MXroute...")
+        verify_record = api.get_verification_key()
+        zone_id = cf.get_zone_id(domain_name)
+        if not zone_id:
+            click.echo(f"Domain {domain_name} not found in Cloudflare.", err=True)
+            sys.exit(1)
+
+        click.echo(f"Adding verification TXT record: {verify_record['name']}...")
+        _, action = cf.ensure_record(
+            zone_id=zone_id,
+            record_type="TXT",
+            name=f"{verify_record['name']}.{domain_name}",
+            content=verify_record["value"],
+        )
+        symbol = {"created": "+", "updated": "~", "unchanged": "=", "skipped": "!"}
+        click.echo(f"  [{symbol.get(action, '?')}] Verification TXT ({action})")
+
+        # Step 2: Add domain with retries for DNS propagation
+        click.echo(f"\nAdding domain {domain_name} to MXroute...")
+        max_retries = 6
+        retry_delay = 10
+        added = False
+
+        for attempt in range(max_retries + 1):
+            try:
+                api.add_domain(domain_name)
+                added = True
+                break
+            except MXrouteAPIError as e:
+                if "verif" not in e.message.lower() or attempt == max_retries:
+                    raise
+                remaining = (max_retries - attempt) * retry_delay
+                click.echo(
+                    f"  Verification pending, retrying in {retry_delay}s "
+                    f"({remaining}s remaining)..."
+                )
+                time.sleep(retry_delay)
+
+        if not added:
+            click.echo(
+                f"\nVerification TXT record was added to Cloudflare but MXroute "
+                f"has not seen it yet. Re-run 'domain add {domain_name}' shortly.",
+                err=True,
+            )
+            sys.exit(1)
+
         click.echo(f"Domain {domain_name} added to MXroute.")
 
+        # Step 3: Set up remaining DNS records
         if setup_dns:
-            # Get required DNS records from MXroute
-            click.echo("Fetching DNS configuration from MXroute...")
+            click.echo("\nFetching DNS configuration from MXroute...")
             dns_info = api.get_dns_info(domain_name)
 
-            # Set up Cloudflare DNS
             click.echo("Setting up Cloudflare DNS records...")
-            cf = CloudflareDNS()
             results = cf.setup_mxroute_dns(domain_name, dns_info)
 
             click.echo("\nDNS Record Results:")
             for record_type, info in results.items():
                 action = info.get("action", "unknown")
                 record = info.get("record", "N/A")
-                symbol = {"created": "+", "updated": "~", "unchanged": "=", "skipped": "!"}
                 click.echo(f"  [{symbol.get(action, '?')}] {record_type}: {record} ({action})")
 
             if results.get("dkim", {}).get("action") == "skipped":
@@ -136,7 +193,45 @@ def domain_add(domain_name, setup_dns):
                 )
 
     except MXrouteAPIError as e:
-        click.echo(f"MXroute Error: {e.message}", err=True)
+        _echo_api_error(e)
+        sys.exit(1)
+    except ValueError as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
+
+
+@domain.command("verify")
+@click.argument("domain_name")
+def domain_verify(domain_name):
+    """Add the verification TXT record to Cloudflare for a domain.
+
+    Use this to pre-stage domain verification before running 'domain add'.
+    """
+    try:
+        api = MXrouteAPI()
+        cf = CloudflareDNS()
+
+        click.echo("Fetching verification key from MXroute...")
+        verify_record = api.get_verification_key()
+
+        zone_id = cf.get_zone_id(domain_name)
+        if not zone_id:
+            click.echo(f"Domain {domain_name} not found in Cloudflare.", err=True)
+            sys.exit(1)
+
+        click.echo(f"Adding verification TXT record: {verify_record['name']}...")
+        _, action = cf.ensure_record(
+            zone_id=zone_id,
+            record_type="TXT",
+            name=f"{verify_record['name']}.{domain_name}",
+            content=verify_record["value"],
+        )
+        symbol = {"created": "+", "updated": "~", "unchanged": "=", "skipped": "!"}
+        click.echo(f"  [{symbol.get(action, '?')}] Verification TXT ({action})")
+        click.echo(f"\nVerification record staged. Run 'domain add {domain_name}' to continue.")
+
+    except MXrouteAPIError as e:
+        _echo_api_error(e)
         sys.exit(1)
     except ValueError as e:
         click.echo(f"Error: {e}", err=True)
@@ -154,7 +249,7 @@ def domain_remove(domain_name):
         api.delete_domain(domain_name)
         click.echo(f"Domain {domain_name} removed.")
     except MXrouteAPIError as e:
-        click.echo(f"Error: {e.message}", err=True)
+        _echo_api_error(e, prefix="Error")
         sys.exit(1)
 
 
@@ -183,7 +278,7 @@ def email_list(domain_name):
         else:
             click.echo(f"No email accounts found for {domain_name}.")
     except MXrouteAPIError as e:
-        click.echo(f"Error: {e.message}", err=True)
+        _echo_api_error(e, prefix="Error")
         sys.exit(1)
 
 
@@ -232,7 +327,7 @@ def email_add(domain_name, username, password, quota, bw):
         click.echo(f"Bitwarden Error: {e.message}", err=True)
         sys.exit(1)
     except MXrouteAPIError as e:
-        click.echo(f"Error: {e.message}", err=True)
+        _echo_api_error(e, prefix="Error")
         sys.exit(1)
 
 
@@ -248,7 +343,7 @@ def email_remove(domain_name, username):
         api.delete_email_account(domain_name, username)
         click.echo(f"Email account {username}@{domain_name} removed.")
     except MXrouteAPIError as e:
-        click.echo(f"Error: {e.message}", err=True)
+        _echo_api_error(e, prefix="Error")
         sys.exit(1)
 
 
@@ -299,7 +394,7 @@ def email_passwd(domain_name, username, password, bw):
         click.echo(f"Bitwarden Error: {e.message}", err=True)
         sys.exit(1)
     except MXrouteAPIError as e:
-        click.echo(f"Error: {e.message}", err=True)
+        _echo_api_error(e, prefix="Error")
         sys.exit(1)
 
 
@@ -315,7 +410,7 @@ def email_quota(domain_name, username, quota):
         quota_str = f"{quota} MB" if quota > 0 else "unlimited"
         click.echo(f"Quota set to {quota_str} for {username}@{domain_name}.")
     except MXrouteAPIError as e:
-        click.echo(f"Error: {e.message}", err=True)
+        _echo_api_error(e, prefix="Error")
         sys.exit(1)
 
 
@@ -341,7 +436,7 @@ def dns_info(domain_name):
         info = api.get_dns_info(domain_name)
         click.echo(json_mod.dumps(info, indent=2))
     except MXrouteAPIError as e:
-        click.echo(f"Error: {e.message}", err=True)
+        _echo_api_error(e, prefix="Error")
         sys.exit(1)
 
 
@@ -429,7 +524,7 @@ def dns_get_dkim(domain_name):
             click.echo(f"No DKIM key found for {domain_name}.")
 
     except MXrouteAPIError as e:
-        click.echo(f"Error: {e.message}", err=True)
+        _echo_api_error(e, prefix="Error")
         sys.exit(1)
 
 
@@ -510,7 +605,8 @@ def init_config():
         example = Path(".env.example")
         if example.exists():
             env_file.write_text(example.read_text())
-            click.echo("Created .env from .env.example")
+            env_file.chmod(0o600)
+            click.echo("Created .env from .env.example (permissions: 600)")
             click.echo("Please edit .env with your credentials.")
         else:
             click.echo(".env.example not found", err=True)

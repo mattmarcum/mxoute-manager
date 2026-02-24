@@ -3,7 +3,6 @@
 import os
 from typing import Optional
 
-import cloudflare
 from cloudflare import Cloudflare
 
 

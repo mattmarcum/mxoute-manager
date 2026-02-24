@@ -355,16 +355,23 @@ class MXrouteAPI:
 
         return None
 
-    def get_verification_key(self) -> str:
-        """Get the domain verification key.
+    def get_verification_key(self) -> dict:
+        """Get the domain verification key and TXT record info.
 
         Returns:
-            Verification key string
+            Dict with 'name' and 'value' keys for the verification TXT record
         """
         response = self._get("/verification-key")
         if isinstance(response, dict):
-            return response.get("key", response.get("data", ""))
-        return str(response)
+            data = response.get("data", response)
+            record = data.get("record", {})
+            if record.get("name") and record.get("value"):
+                return record
+            # Fallback: construct from key field
+            key = data.get("key", response.get("key", ""))
+            if key:
+                return {"name": key, "value": "domain-verified"}
+        raise MXrouteAPIError("Could not parse verification key response")
 
     # Utility Methods
 

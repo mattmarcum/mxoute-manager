@@ -79,17 +79,31 @@ class BitwardenClient:
         """Unlock the vault and store the session key.
 
         Tries in order: provided password, BW_PASSWORD env var, interactive prompt.
+        Uses --passwordenv to avoid exposing the password in the process list.
         """
         if password is None:
             password = os.environ.get("BW_PASSWORD")
         if password is None:
             password = click.prompt("Bitwarden master password", hide_input=True)
 
-        result = self._run(
-            ["unlock", password, "--raw"],
-            needs_session=False,
-        )
-        self._session_key = result
+        # Pass password via environment variable to avoid exposure in ps/proc
+        env = os.environ.copy()
+        env["BW_NOINTERACTION"] = "true"
+        env["_BW_UNLOCK_PW"] = password
+
+        cmd = ["bw", "unlock", "--passwordenv", "_BW_UNLOCK_PW", "--raw"]
+        try:
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, env=env, timeout=30
+            )
+        except subprocess.TimeoutExpired:
+            raise BitwardenError("Bitwarden CLI timed out: bw unlock")
+
+        if result.returncode != 0:
+            error_msg = result.stderr.strip() or result.stdout.strip()
+            raise BitwardenError(f"bw unlock failed: {error_msg}")
+
+        self._session_key = result.stdout.strip()
 
     def get_item(self, name):
         """Get a vault item by exact name. Returns the item dict or None.
